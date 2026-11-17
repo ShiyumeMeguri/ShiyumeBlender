@@ -1,4 +1,4 @@
-"""骨骼形态键的全部算子：加行、删行、挪行、换动作、局部化、清零、修复与资源库清单维护；行的读写都走 rows，资源库读写都走 library。"""
+"""骨骼形态键的全部算子：加行、删行、挪行、换动作、局部化、复制、清零、修复与资源库清单维护；行的读写都走 rows，资源库读写都走 library。"""
 
 import os
 
@@ -31,8 +31,8 @@ def has_local_row(context):
     rig = current_rig(context)
     if rig is None:
         return False
-    track = rows.active_row(rig)
-    return track is not None and not track.is_override_data
+    active = rows.active_row(rig)
+    return active is not None and not active[1].is_override_data
 
 
 def stored_path(filepath):
@@ -54,10 +54,12 @@ def library_at(rig, identifier):
     return libraries[index]
 
 
+def used_actions(rig):
+    return {track.strips[0].action for _index, _row, track in rows.iter_rows(rig)}
+
+
 def picker_records(rig, mode):
-    used = set()
-    if mode == 'ADD':
-        used = {track.strips[0].action for _index, track in rows.iter_rows(rig)}
+    used = used_actions(rig) if mode == 'ADD' else set()
     records = []
     ordered = sorted(bpy.data.actions, key=lambda action: (action.library is not None, action.name))
     for action in ordered:
@@ -135,14 +137,14 @@ class SHIYUME_OT_BoneShapeKeysPick(bpy.types.Operator):
             action = brought[0]
             blend_type = entry.blend_type
         if self.mode == 'ADD':
-            track = rows.create_row(rig, action, action.name, blend_type)
-            rows.select_row(rig, track)
+            row, _track = rows.create_row(rig, action, action.name, blend_type)
+            rows.select_row(rig, row)
             return {'FINISHED'}
-        track = rows.active_row(rig)
-        if track is None:
+        active = rows.active_row(rig)
+        if active is None:
             self.report({'WARNING'}, "没有选中的行")
             return {'CANCELLED'}
-        rows.switch_action(rig, track, action)
+        rows.switch_action(rig, active[0], active[1], action)
         return {'FINISHED'}
 
 
@@ -236,17 +238,17 @@ class SHIYUME_OT_BoneShapeKeysAddFromLibrary(bpy.types.Operator):
             return {'CANCELLED'}
         names = matching_names(entry, self.category, self.text_filter)
         actions = library.bring_actions(entry.filepath, names, self.mode == 'LINK')
-        used = {track.strips[0].action for _index, track in rows.iter_rows(rig)}
+        used = used_actions(rig)
         blend_type = entry.blend_type if self.blend_type == 'LIBRARY' else self.blend_type
-        created = None
+        last = None
         count = 0
         for action in actions:
             if action in used:
                 continue
-            created = rows.create_row(rig, action, action.name, blend_type)
+            last, _track = rows.create_row(rig, action, action.name, blend_type)
             count += 1
-        if created is not None:
-            rows.select_row(rig, created)
+        if last is not None:
+            rows.select_row(rig, last)
         self.report({'INFO'}, "新增 %d 行" % count)
         return {'FINISHED'}
 
@@ -263,10 +265,9 @@ class SHIYUME_OT_BoneShapeKeysRowRemove(bpy.types.Operator):
 
     def execute(self, context):
         rig = current_rig(context)
-        track = rows.active_row(rig)
         settings = rig.shiyume_bone_shape_keys
-        rows.remove_row(rig, track)
-        settings.active_index = max(0, min(settings.active_index - 1, len(rig.animation_data.nla_tracks) - 1))
+        rows.remove_row(rig, settings.active_index)
+        settings.active_index = max(0, min(settings.active_index - 1, len(settings.rows) - 1))
         return {'FINISHED'}
 
 
@@ -284,10 +285,11 @@ class SHIYUME_OT_BoneShapeKeysRowMove(bpy.types.Operator):
 
     def execute(self, context):
         rig = current_rig(context)
-        moved = rows.reorder_rows(rig, rows.active_row(rig), self.direction)
-        if moved is None:
+        settings = rig.shiyume_bone_shape_keys
+        destination = rows.reorder_rows(rig, settings.active_index, self.direction)
+        if destination is None:
             return {'CANCELLED'}
-        rows.select_row(rig, moved)
+        settings.active_index = destination
         return {'FINISHED'}
 
 
@@ -303,8 +305,9 @@ class SHIYUME_OT_BoneShapeKeysRowDuplicate(bpy.types.Operator):
 
     def execute(self, context):
         rig = current_rig(context)
-        copy = rows.duplicate_row(rig, rows.active_row(rig))
-        rows.select_row(rig, copy)
+        active = rows.active_row(rig)
+        row, _track = rows.duplicate_row(rig, active[0], active[1])
+        rows.select_row(rig, row)
         return {'FINISHED'}
 
 
@@ -319,22 +322,22 @@ class SHIYUME_OT_BoneShapeKeysRowLocalize(bpy.types.Operator):
         rig = current_rig(context)
         if rig is None:
             return False
-        track = rows.active_row(rig)
-        if track is None or track.is_override_data:
+        active = rows.active_row(rig)
+        if active is None or active[1].is_override_data:
             return False
-        action = track.strips[0].action
+        action = active[1].strips[0].action
         return action is not None and action.library is not None
 
     def execute(self, context):
         rig = current_rig(context)
-        local = rows.localize_action(rows.active_row(rig))
+        local = rows.localize_action(rows.active_row(rig)[1])
         if local is None:
             return {'CANCELLED'}
         return {'FINISHED'}
 
 
 class SHIYUME_OT_BoneShapeKeysClearValues(bpy.types.Operator):
-    """把全部行的滑块清零"""
+    """把全部本地行的值清零（同时静音轨道）"""
     bl_idname = "shiyume.bone_shape_keys_clear_values"
     bl_label = "Clear Values"
     bl_options = {'REGISTER', 'UNDO'}
@@ -349,7 +352,7 @@ class SHIYUME_OT_BoneShapeKeysClearValues(bpy.types.Operator):
 
 
 class SHIYUME_OT_BoneShapeKeysRepair(bpy.types.Operator):
-    """重开动画影响值并补上缺的槽位，让滑块重新生效"""
+    """让行句柄与 NLA 轨道对上：删掉丢了轨道的句柄、认领带标记的轨道、补槽位、重开动画影响值，并把静音状态和值对齐（零值静音、非零取消静音）"""
     bl_idname = "shiyume.bone_shape_keys_repair"
     bl_label = "Repair Rows"
     bl_options = {'REGISTER', 'UNDO'}
@@ -360,7 +363,7 @@ class SHIYUME_OT_BoneShapeKeysRepair(bpy.types.Operator):
 
     def execute(self, context):
         count = rows.repair_rows(current_rig(context))
-        self.report({'INFO'}, "修复 %d 行" % count)
+        self.report({'INFO'}, "修复 %d 处" % count)
         return {'FINISHED'}
 
 

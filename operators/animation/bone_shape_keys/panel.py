@@ -1,4 +1,4 @@
-"""骨骼形态键的界面：形态键面板下面追加的子面板（网格物体）和骨架数据页的同款面板，两处共用同一套绘制；列表直接列骨架的 NLA 轨道，滑块直接是条带影响值。"""
+"""骨骼形态键的界面：形态键面板下面追加的子面板（网格物体）和骨架数据页的同款面板，两处共用同一套绘制；列表列行句柄，值是夹在 0 到 1 的属性，直接对应轨道上的条带。"""
 
 import bpy
 
@@ -14,7 +14,7 @@ def category_filter_items(self, context):
     rig = rows.rig_of(context.object)
     if rig is not None:
         categories = set()
-        for _index, track in rows.iter_rows(rig):
+        for _index, _row, track in rows.iter_rows(rig):
             categories.add(rows.category_of(track.strips[0].action) or library.UNCATEGORIZED)
         for category in sorted(categories):
             label = "Uncategorized" if category == library.UNCATEGORIZED else category
@@ -27,27 +27,29 @@ class SHIYUME_UL_BoneShapeKeys(bpy.types.UIList):
     filter_category: bpy.props.EnumProperty(name="Category", items=category_filter_items)
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        strip = item.strips[0]
-        action = strip.action
         if self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text="", icon='ACTION')
             return
+        track = rows.track_of(item.id_data, item)
         row = layout.row(align=True)
+        if track is None:
+            row.alert = True
+            row.label(text=item.name + "（轨道丢失）", icon='ERROR')
+            return
+        strip = track.strips[0]
+        action = strip.action
+        inherited = track.is_override_data
         row.alert = bool(rows.strip_problem(strip))
-        row.enabled = not item.is_override_data
+        row.enabled = not inherited
         linked = action is not None and action.library is not None
-        icon = 'LIBRARY_DATA_OVERRIDE' if item.is_override_data else ('LINKED' if linked else 'ACTION')
+        icon = 'LIBRARY_DATA_OVERRIDE' if inherited else ('LINKED' if linked else 'ACTION')
         row.prop(item, "name", text="", emboss=False, icon=icon)
         value = row.row(align=True)
         value.alert = False
-        value.scale_x = 0.8
-        point = rows.value_point(strip)
-        if point is not None:
-            value.prop(point, "co_ui", index=1, text="", emboss=False)
-        else:
-            value.enabled = False
-            value.prop(strip, "influence", text="", emboss=False)
+        value.enabled = not inherited and rows.value_point(strip) is not None
+        value.scale_x = 1.2
+        value.prop(item, "value", text="", slider=True)
 
     def draw_filter(self, context, layout):
         row = layout.row(align=True)
@@ -57,16 +59,17 @@ class SHIYUME_UL_BoneShapeKeys(bpy.types.UIList):
         layout.prop(self, "filter_category", text="")
 
     def filter_items(self, context, data, propname):
-        tracks = getattr(data, propname)
+        items = getattr(data, propname)
+        rig = data.id_data
         if self.filter_name:
-            matched = bpy.types.UI_UL_list.filter_items_by_name(self.filter_name, self.bitflag_filter_item, tracks, "name")
+            matched = bpy.types.UI_UL_list.filter_items_by_name(self.filter_name, self.bitflag_filter_item, items, "name")
         else:
-            matched = [self.bitflag_filter_item] * len(tracks)
-        flags = [0] * len(tracks)
-        for index, track in enumerate(tracks):
-            if not rows.is_row(track):
-                continue
-            category = rows.category_of(track.strips[0].action) or library.UNCATEGORIZED
+            matched = [self.bitflag_filter_item] * len(items)
+        flags = [0] * len(items)
+        for index, item in enumerate(items):
+            track = rows.track_of(rig, item)
+            action = track.strips[0].action if track is not None and rows.is_row_track(track) else None
+            category = rows.category_of(action) or library.UNCATEGORIZED
             if self.filter_category != 'ALL' and category != self.filter_category:
                 continue
             visible = bool(matched[index])
@@ -76,7 +79,7 @@ class SHIYUME_UL_BoneShapeKeys(bpy.types.UIList):
                 flags[index] = self.bitflag_filter_item
         order = []
         if self.use_filter_sort_alpha:
-            order = bpy.types.UI_UL_list.sort_items_by_name(tracks, "name")
+            order = bpy.types.UI_UL_list.sort_items_by_name(items, "name")
         return flags, order
 
 
@@ -100,7 +103,7 @@ class SHIYUME_MT_BoneShapeKeysSpecials(bpy.types.Menu):
         layout.operator("shiyume.bone_shape_keys_repair", icon='TOOL_SETTINGS')
 
 
-def draw_details(layout, rig, track):
+def draw_details(layout, rig, row, track):
     strip = track.strips[0]
     action = strip.action
     box = layout.box()
@@ -110,17 +113,22 @@ def draw_details(layout, rig, track):
         column.operator("shiyume.bone_shape_keys_row_duplicate", icon='DUPLICATE')
         column = column.column(align=True)
         column.enabled = False
-    row = column.row(align=True)
-    switch = row.operator("shiyume.bone_shape_keys_pick", text=action.name if action is not None else "(no action)", icon='ACTION')
+    if rows.value_point(strip) is not None:
+        column.prop(row, "value", text="Value", slider=True)
+    else:
+        column.label(text="值带动画（多个关键帧），在 NLA 编辑器里改", icon='DECORATE_ANIMATE')
+    limits = column.row(align=True)
+    limits.enabled = strip.use_animated_time
+    limits.prop(row, "slider_min", text="Min")
+    limits.prop(row, "slider_max", text="Max")
+    if not strip.use_animated_time:
+        column.label(text="这个动作不是 0→1 增量动作，范围固定 0 到 1", icon='INFO')
+    line = column.row(align=True)
+    switch = line.operator("shiyume.bone_shape_keys_pick", text=action.name if action is not None else "(no action)", icon='ACTION')
     switch.mode = 'SWITCH'
     if action is not None and action.library is not None:
-        row.operator("shiyume.bone_shape_keys_row_localize", text="", icon='LIBRARY_DATA_DIRECT')
+        line.operator("shiyume.bone_shape_keys_row_localize", text="", icon='LIBRARY_DATA_DIRECT')
         column.label(text=action.library.filepath, icon='LINKED')
-    point = rows.value_point(strip)
-    if point is not None:
-        column.prop(point, "co_ui", index=1, text="Value")
-    else:
-        column.prop(strip, "influence", text="Value (animated)")
     if action is not None and len(action.slots) > 1:
         column.template_search(strip, "action_slot", strip, "action_suitable_slots")
     column.prop(strip, "blend_type", text="Blend")
@@ -148,16 +156,19 @@ def draw_libraries(layout, rig):
     body.operator("shiyume.bone_shape_keys_library_add", icon='ADD')
 
 
-def draw_rows(layout, rig):
+def unmanaged_count(rig):
     animation_data = rig.animation_data
     if animation_data is None:
-        layout.operator("shiyume.bone_shape_keys_pick", text="Add Action...", icon='ADD').mode = 'ADD'
-        draw_libraries(layout, rig)
-        return
+        return 0
+    handled = {row.track for row in rig.shiyume_bone_shape_keys.rows}
+    return sum(1 for track in animation_data.nla_tracks if rows.is_row_track(track) and track.name not in handled)
+
+
+def draw_rows(layout, rig):
     settings = rig.shiyume_bone_shape_keys
-    row = layout.row()
-    row.template_list("SHIYUME_UL_BoneShapeKeys", "", animation_data, "nla_tracks", settings, "active_index", rows=5)
-    column = row.column(align=True)
+    line = layout.row()
+    line.template_list("SHIYUME_UL_BoneShapeKeys", "", settings, "rows", settings, "active_index", rows=5)
+    column = line.column(align=True)
     column.menu("SHIYUME_MT_BoneShapeKeysAdd", icon='ADD', text="")
     column.operator("shiyume.bone_shape_keys_row_remove", icon='REMOVE', text="")
     column.separator()
@@ -165,9 +176,12 @@ def draw_rows(layout, rig):
     column.operator("shiyume.bone_shape_keys_row_move", icon='TRIA_DOWN', text="").direction = 'DOWN'
     column.separator()
     column.menu("SHIYUME_MT_BoneShapeKeysSpecials", icon='DOWNARROW_HLT', text="")
-    track = rows.active_row(rig)
-    if track is not None:
-        draw_details(layout, rig, track)
+    unmanaged = unmanaged_count(rig)
+    if unmanaged:
+        layout.operator("shiyume.bone_shape_keys_repair", text="%d 条带标记的轨道没有行，点此认领" % unmanaged, icon='ERROR')
+    active = rows.active_row(rig)
+    if active is not None:
+        draw_details(layout, rig, active[0], active[1])
     draw_libraries(layout, rig)
 
 
