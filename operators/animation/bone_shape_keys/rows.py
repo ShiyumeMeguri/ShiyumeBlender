@@ -1,4 +1,4 @@
-"""骨骼形态键行的唯一真源：一行就是骨架物体上的一条 NLA 轨道，轨道名是行名，轨道里唯一的条带名以 MARKER 打头；行的值就是条带动画影响值曲线上的第一个关键帧（编辑它 Blender 原生立刻重算姿势），动作、混合方式、槽位都读写条带本身，不另存一份。"""
+"""骨骼形态键行的唯一真源：一行就是骨架物体上的一条 NLA 轨道，轨道名是行名，轨道里唯一的条带名以 MARKER 打头；行的值就是条带动画影响值曲线上的第一个关键帧（编辑它 Blender 原生立刻重算姿势），动作、混合方式、槽位都读写条带本身，不另存一份；库覆盖文件里从源文件继承来的行是只读的，要改就复制成本地行。"""
 
 MARKER = "BSK "
 
@@ -23,12 +23,12 @@ def is_row(track):
     return len(track.strips) == 1 and track.strips[0].name.startswith(MARKER)
 
 
-def iter_rows(rig):
+def iter_rows(rig, local_only=False):
     animation_data = rig.animation_data
     if animation_data is None:
         return
     for index, track in enumerate(animation_data.nla_tracks):
-        if is_row(track):
+        if is_row(track) and not (local_only and track.is_override_data):
             yield index, track
 
 
@@ -179,11 +179,21 @@ def fit_strip_to_action(strip):
     strip.action_frame_end = end
 
 
+def unique_label(rig, label):
+    taken = {track.name for track in rig.animation_data.nla_tracks}
+    candidate = label
+    number = 0
+    while candidate in taken:
+        number += 1
+        candidate = "%s.%03d" % (label, number)
+    return candidate
+
+
 def create_row(rig, action, label, blend_type, influence=0.0):
     if rig.animation_data is None:
         rig.animation_data_create()
     track = rig.animation_data.nla_tracks.new()
-    track.name = label
+    track.name = unique_label(rig, label)
     try:
         strip = track.strips.new(MARKER + track.name, int(action.frame_range[0]), action)
     except RuntimeError:
@@ -222,13 +232,13 @@ def localize_action(track):
 
 
 def clear_values(rig):
-    for _index, track in iter_rows(rig):
+    for _index, track in iter_rows(rig, local_only=True):
         set_value(track.strips[0], 0.0)
 
 
 def repair_rows(rig):
     repaired = 0
-    for _index, track in iter_rows(rig):
+    for _index, track in iter_rows(rig, local_only=True):
         strip = track.strips[0]
         if strip_problem(strip):
             assign_slot(rig, strip)
@@ -293,8 +303,20 @@ def restore_row(rig, data):
     return track
 
 
+def duplicate_row(rig, track):
+    strip = track.strips[0]
+    point = value_point(strip)
+    value = point.co[1] if point is not None else strip.influence
+    copy = create_row(rig, strip.action, track.name, strip.blend_type, value)
+    copy_strip = copy.strips[0]
+    copy_strip.extrapolation = strip.extrapolation
+    if strip.action_slot is not None and copy_strip.action_slot != strip.action_slot:
+        copy_strip.action_slot = strip.action_slot
+    return copy
+
+
 def reorder_rows(rig, track, direction):
-    ordered = [row_track for _index, row_track in iter_rows(rig)]
+    ordered = [row_track for _index, row_track in iter_rows(rig, local_only=True)]
     position = ordered.index(track)
     target = position - 1 if direction == 'UP' else position + 1
     if not 0 <= target < len(ordered):

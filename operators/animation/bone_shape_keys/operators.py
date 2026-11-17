@@ -27,6 +27,14 @@ def has_row(context):
     return rig is not None and rows.active_row(rig) is not None
 
 
+def has_local_row(context):
+    rig = current_rig(context)
+    if rig is None:
+        return False
+    track = rows.active_row(rig)
+    return track is not None and not track.is_override_data
+
+
 def stored_path(filepath):
     if bpy.data.is_saved:
         try:
@@ -251,7 +259,7 @@ class SHIYUME_OT_BoneShapeKeysRowRemove(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return has_row(context)
+        return has_local_row(context)
 
     def execute(self, context):
         rig = current_rig(context)
@@ -272,7 +280,7 @@ class SHIYUME_OT_BoneShapeKeysRowMove(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return has_row(context)
+        return has_local_row(context)
 
     def execute(self, context):
         rig = current_rig(context)
@@ -280,6 +288,23 @@ class SHIYUME_OT_BoneShapeKeysRowMove(bpy.types.Operator):
         if moved is None:
             return {'CANCELLED'}
         rows.select_row(rig, moved)
+        return {'FINISHED'}
+
+
+class SHIYUME_OT_BoneShapeKeysRowDuplicate(bpy.types.Operator):
+    """复制当前行成一条本地行；库覆盖文件里继承来的行只读，要调值就复制成本地行再调"""
+    bl_idname = "shiyume.bone_shape_keys_row_duplicate"
+    bl_label = "Duplicate Row"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_row(context)
+
+    def execute(self, context):
+        rig = current_rig(context)
+        copy = rows.duplicate_row(rig, rows.active_row(rig))
+        rows.select_row(rig, copy)
         return {'FINISHED'}
 
 
@@ -295,7 +320,7 @@ class SHIYUME_OT_BoneShapeKeysRowLocalize(bpy.types.Operator):
         if rig is None:
             return False
         track = rows.active_row(rig)
-        if track is None:
+        if track is None or track.is_override_data:
             return False
         action = track.strips[0].action
         return action is not None and action.library is not None
@@ -391,6 +416,7 @@ classes = (
     SHIYUME_OT_BoneShapeKeysAddFromLibrary,
     SHIYUME_OT_BoneShapeKeysRowRemove,
     SHIYUME_OT_BoneShapeKeysRowMove,
+    SHIYUME_OT_BoneShapeKeysRowDuplicate,
     SHIYUME_OT_BoneShapeKeysRowLocalize,
     SHIYUME_OT_BoneShapeKeysClearValues,
     SHIYUME_OT_BoneShapeKeysRepair,

@@ -35,8 +35,10 @@ class SHIYUME_UL_BoneShapeKeys(bpy.types.UIList):
             return
         row = layout.row(align=True)
         row.alert = bool(rows.strip_problem(strip))
+        row.enabled = not item.is_override_data
         linked = action is not None and action.library is not None
-        row.prop(item, "name", text="", emboss=False, icon='LINKED' if linked else 'ACTION')
+        icon = 'LIBRARY_DATA_OVERRIDE' if item.is_override_data else ('LINKED' if linked else 'ACTION')
+        row.prop(item, "name", text="", emboss=False, icon=icon)
         value = row.row(align=True)
         value.alert = False
         value.scale_x = 0.8
@@ -92,6 +94,8 @@ class SHIYUME_MT_BoneShapeKeysSpecials(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
+        layout.operator("shiyume.bone_shape_keys_row_duplicate", icon='DUPLICATE')
+        layout.separator()
         layout.operator("shiyume.bone_shape_keys_clear_values", icon='X')
         layout.operator("shiyume.bone_shape_keys_repair", icon='TOOL_SETTINGS')
 
@@ -101,6 +105,11 @@ def draw_details(layout, rig, track):
     action = strip.action
     box = layout.box()
     column = box.column(align=True)
+    if track.is_override_data:
+        column.label(text="继承自库文件，只读；复制成本地行再调", icon='LIBRARY_DATA_OVERRIDE')
+        column.operator("shiyume.bone_shape_keys_row_duplicate", icon='DUPLICATE')
+        column = column.column(align=True)
+        column.enabled = False
     row = column.row(align=True)
     switch = row.operator("shiyume.bone_shape_keys_pick", text=action.name if action is not None else "(no action)", icon='ACTION')
     switch.mode = 'SWITCH'
