@@ -6,9 +6,10 @@ mesh_mirror.cc:343); 复制件上把左右成对的顶点组与形态键改名�
 对接顶点组与形态键。两个物体都放在单位变换下合并, 镜像那一半的坐标逐位取反(物体级负缩放经
 合并换算会带进浮点误差)。
 
-中缝顶点两侧共用, 数据取它与自身镜像的平均, 同 Blender 镜像修改器的焊点: 左右成对顶点组的
-权重取平均(deform.cc:432), 跨中缝的平滑扇与点域自由法线取法线与其镜像的平均
-(mesh_normals.cc:1584)。
+中缝顶点两侧共用, 数据取它与自身镜像的平均: 焊接时全部顶点数据取它与镜像副本的平均(weld_verts
+的 average_vert_data, bmo_removedoubles.cc:251), 副本的成对顶点组与形态键已对调, 平均即左右
+成对权重取平均(deform.cc:432)、形态键位置取中点(mesh_mirror.cc:256), 同镜像修改器的焊点; 跨中缝
+的平滑扇与点域自由法线取法线与其镜像的平均(mesh_normals.cc:1584)。
 
 焊接不看距离, 只看是不是恰好落在镜像面上: 镜像面上只有另一侧的面在用的顶点属于另一侧,
 删掉; 其余镜像面上的顶点一律与自己的镜像副本焊成一个(中缝本来断开的, 比如 UV 接缝把
@@ -109,32 +110,11 @@ def symmetrize(normals, axis_index):
     return numpy.divide(normals, lengths, out=numpy.zeros_like(normals), where=lengths > 0)
 
 
-def vertex_group_flip_map(vertex_groups):
-    """每个顶点组左右对调后的组下标, 找不到记 -1(BKE_object_defgroup_flip_map, deform.cc:625)。"""
-    index_of = {group.name: group.index for group in vertex_groups}
-    return [index_of.get(bpy.utils.flip_name(group.name), -1) for group in vertex_groups]
-
-
 def mirror_uv_maps(mesh):
     for layer in mesh.uv_layers:
         values = read_values(layer.uv, "vector", numpy.float32, 2)
         values[:, 0] = 1.0 - values[:, 0]
         layer.uv.foreach_set("vector", values.ravel())
-
-
-def average_flipped_weights(whole, seam_vertices, flip_map):
-    """中缝顶点左右成对顶点组的权重取平均, 缺的一侧按 0 算, 同 BKE_defvert_flip_merged(deform.cc:432)。"""
-    deform = whole.verts.layers.deform.active
-    if deform is None:
-        return
-    for vertex in seam_vertices:
-        weights = vertex[deform]
-        for group in weights.keys():
-            partner = flip_map[group]
-            if partner >= 0:
-                weight = 0.5 * (weights.get(partner, 0.0) + weights[group])
-                weights[partner] = weight
-                weights[group] = weight
 
 
 def kept_sign_from_selection(mesh, coordinates):
@@ -301,8 +281,8 @@ def settle_mirrored_half(mesh, plan, kept_face_count, axis_index):
     mesh.attributes[CUSTOM_NORMAL].data.foreach_set("vector", values.ravel())
 
 
-def weld_seam(mesh, plan, flip_map):
-    """把该焊的副本焊回原顶点, 焊点的成对顶点组权重取平均; 焊后会与原面重合的镜像面先删掉, 原面原样保留。"""
+def weld_seam(mesh, plan):
+    """把该焊的副本焊回原顶点, 焊点的顶点数据取两者平均; 焊后会与原面重合的镜像面先删掉, 原面原样保留。"""
     kept = plan.kept_vertex_count
     positions = read_values(mesh.vertices, "co", numpy.float32, 3)
     if not numpy.array_equal(positions[kept + plan.weld_vertices], positions[plan.weld_vertices]):
@@ -321,8 +301,7 @@ def weld_seam(mesh, plan, flip_map):
         seam = {whole.verts[kept + index]: whole.verts[index] for index in plan.weld_vertices.tolist()}
         doomed = [whole.faces[index] for index in numpy.flatnonzero(duplicates).tolist()]
         bmesh.ops.delete(whole, geom=doomed, context='FACES_ONLY')
-        bmesh.ops.weld_verts(whole, targetmap=seam)
-        average_flipped_weights(whole, seam.values(), flip_map)
+        bmesh.ops.weld_verts(whole, targetmap=seam, average_vert_data=True)
         crossing = crossing_fan_sources(whole, seam.values())
         whole.to_mesh(mesh)
     finally:
@@ -392,8 +371,7 @@ def restore_tangent_normals(mesh, original_normals, crossing, axis_index):
     return numpy.where(keep_inherited, inherited_error, recoded_error)
 
 
-def mirror_mesh(context, obj, axis_index):
-    mesh = obj.data
+def mirror_mesh(context, mesh, axis_index):
     plan = SeamPlan(mesh, axis_index)
     vertex_count, edge_count, face_count = len(mesh.vertices), len(mesh.edges), len(mesh.polygons)
     if not plan.other_side_empty and plan.kept_off_plane != plan.other_off_plane:
@@ -409,7 +387,7 @@ def mirror_mesh(context, obj, axis_index):
     kept_face_count = len(mesh.polygons)
     join_mirrored_copy(context, mesh, axis_index)
     settle_mirrored_half(mesh, plan, kept_face_count, axis_index)
-    crossing = weld_seam(mesh, plan, vertex_group_flip_map(obj.vertex_groups))
+    crossing = weld_seam(mesh, plan)
     summary_errors = None
     if tangent:
         errors = restore_tangent_normals(mesh, original_normals, crossing, axis_index)
@@ -442,7 +420,7 @@ class SHIYUME_OT_LosslessMirror(bpy.types.Operator):
     """无损镜像(保留选中侧)：编辑模式下，按选中顶点在镜像轴的哪一侧决定保留哪半，
     删掉另一半，复制保留的一半并沿镜像轴取反(形态键与自定义法线一起，全部 UV 按 u → 1 - u 镜像，
     左右成对的顶点组与形态键对调)，合并回来后把镜像面上的顶点与它自己的镜像副本焊回(中线原本
-    断开的也并上)，中缝顶点的成对顶点组权重与法线取它与自身镜像的平均。另一侧有东西时，镜像面
+    断开的也并上)，中缝顶点的成对顶点组权重、形态键与法线取它与自身镜像的平均。另一侧有东西时，镜像面
     以外两侧顶点数不同就直接拒绝，网格不动；只有半个网格时直接补出另一半"""
     bl_idname = "shiyume.lossless_mirror"
     bl_label = "无损镜像(保留选中侧)"
@@ -461,10 +439,10 @@ class SHIYUME_OT_LosslessMirror(bpy.types.Operator):
         return context.mode == 'EDIT_MESH'
 
     def execute(self, context):
-        obj = context.edit_object
+        mesh = context.edit_object.data
         bpy.ops.object.mode_set(mode='OBJECT')
         try:
-            summary = mirror_mesh(context, obj, "XYZ".index(self.axis))
+            summary = mirror_mesh(context, mesh, "XYZ".index(self.axis))
         except MirrorRefusal as refusal:
             self.report({'ERROR'}, str(refusal))
             return {'CANCELLED'}
