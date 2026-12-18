@@ -1,4 +1,4 @@
-"""骨架数据页骨骼收藏下的 Shape Keys 子面板：绑定与解绑，以及每个被这副骨架变形、带形态键的网格各自的形态键列表；列表、增删挪与属性直接操作网格自己的形态键（操作经 context_pointer_set 指向该网格，属性复用 Blender 网格页的 draw_shape_key_properties），骨骼随混合自动落位。"""
+"""骨架数据页骨骼收藏下的 Shape Keys 子面板：烘焙按钮，以及每个被这副骨架变形、带形态键的网格各自的形态键列表；列表、增删挪与属性直接操作网格自己的形态键（操作经 context_pointer_set 指向该网格，属性复用 Blender 网格页的 draw_shape_key_properties）；调好混合点烘焙，骨架静止姿势就落到这个体型上。"""
 
 from types import SimpleNamespace
 
@@ -15,38 +15,19 @@ def current_rig(context):
     return obj
 
 
-class SHIYUME_OT_RestShapeKeysBind(bpy.types.Operator):
-    """把当前静止姿势记成参考键下的绑定姿势；之后网格形态键一变，骨骼自动搬到对应体型的位置"""
-    bl_idname = "shiyume.rest_shape_keys_bind"
-    bl_label = "Bind"
+class SHIYUME_OT_RestShapeKeysBake(bpy.types.Operator):
+    """把骨架静止姿势烘焙到当前形态键混合对应的体型上，之后骨骼就默认是这个体型"""
+    bl_idname = "shiyume.rest_shape_keys_bake"
+    bl_label = "Bake"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         rig = current_rig(context)
-        return rig is not None and fit.is_editable(rig) and not fit.settings_of(rig).bound
+        return rig is not None and fit.is_editable(rig)
 
     def execute(self, context):
-        problem = fit.bind(current_rig(context))
-        if problem:
-            self.report({'ERROR'}, problem)
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
-
-class SHIYUME_OT_RestShapeKeysUnbind(bpy.types.Operator):
-    """解除绑定，静止姿势留在当前形态键混合对应的体型上（拿来给别的角色当骨架），不回到绑定姿势"""
-    bl_idname = "shiyume.rest_shape_keys_unbind"
-    bl_label = "Unbind"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        rig = current_rig(context)
-        return rig is not None and fit.settings_of(rig).bound
-
-    def execute(self, context):
-        problem = fit.unbind(current_rig(context))
+        problem = fit.bake(current_rig(context))
         if problem:
             self.report({'ERROR'}, problem)
             return {'CANCELLED'}
@@ -108,14 +89,7 @@ class SHIYUME_PT_RestShapeKeys(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         rig = current_rig(context)
-        settings = fit.settings_of(rig)
-        row = layout.row(align=True)
-        if settings.bound:
-            row.operator("shiyume.rest_shape_keys_unbind", icon='UNLINKED')
-            if fit.signature(fit.shape_meshes(rig)) != settings.applied:
-                layout.label(text="骨骼还没跟上当前混合（回到物体或姿态模式后自动落位）", icon='ERROR')
-        else:
-            row.operator("shiyume.rest_shape_keys_bind", icon='LINKED')
+        layout.operator("shiyume.rest_shape_keys_bake", icon='ARMATURE_DATA')
         if not fit.is_editable(rig):
             layout.label(text="链接或库覆盖的骨架不能改静止姿势", icon='LIBRARY_DATA_DIRECT')
         meshes = fit.shape_meshes(rig)
@@ -126,8 +100,7 @@ class SHIYUME_PT_RestShapeKeys(bpy.types.Panel):
 
 
 classes = (
-    SHIYUME_OT_RestShapeKeysBind,
-    SHIYUME_OT_RestShapeKeysUnbind,
+    SHIYUME_OT_RestShapeKeysBake,
     SHIYUME_UL_RestShapeKeys,
     SHIYUME_PT_RestShapeKeys,
 )
