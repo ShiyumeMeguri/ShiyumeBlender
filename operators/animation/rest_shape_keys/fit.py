@@ -1,4 +1,4 @@
-"""骨骼静止姿势跟随网格形态键：骨架绑定时（全部形态键处于参考键）记下每根骨骼的头尾；之后网格形态键混合一变，每根骨骼按它邻域（自身、父、子骨骼在带形态键网格上的蒙皮顶点）的加权最小二乘仿射位移场搬到新位置，等价于每个形态键各带一份骨骼增量的线性骨骼形态键。混合按 Blender 相对形态键求值（key.cc 的 BKE_key_evaluate_relative）计算；没有蒙皮的骨骼跟最近的有蒙皮祖先走，没有这样的祖先就跟层级上最近的有蒙皮后代走，没有父骨骼的根骨骼不动。写入时临时关掉骨架的 X 镜像编辑，否则写一侧会把另一侧不对称的骨骼镜像覆盖。静止姿势只能在编辑模式里写，而 object.mode_set 只认视图层的活动物体（不认 temp_override），所以落地放在计时器里，临时把骨架设为唯一选中的活动物体，写完还原，仅在物体模式或该骨架的姿态模式下进行；混合回到参考键时的静止姿势就是绑定姿势，下次离开参考键前先重录，参考键下对骨骼的编辑自动保留。写入时进出编辑模式会重入更新回调把骨架再排进待办，计时器循环到待办清空为止，否则这次排进的骨架永远留在待办里、之后的形态键变化全被跳过。"""
+"""骨骼静止姿势跟随网格形态键：骨架绑定时（全部形态键处于参考键）记下每根骨骼的头尾；之后网格形态键混合一变，每根骨骼按它邻域（自身、父、子骨骼在带形态键网格上的蒙皮顶点）的加权最小二乘仿射位移场搬到新位置，等价于每个形态键各带一份骨骼增量的线性骨骼形态键。混合按 Blender 相对形态键求值（key.cc 的 BKE_key_evaluate_relative）计算；没有蒙皮的骨骼跟最近的有蒙皮祖先走，没有这样的祖先就跟层级上最近的有蒙皮后代走，没有父骨骼的根骨骼不动。写入时临时关掉骨架的 X 镜像编辑，否则写一侧会把另一侧不对称的骨骼镜像覆盖。静止姿势只能在编辑模式里写，而 object.mode_set 只认视图层的活动物体（不认 temp_override），所以落地放在计时器里，临时把骨架设为唯一选中的活动物体，写完还原，仅在物体模式或该骨架的姿态模式下进行；混合回到参考键时的静止姿势就是绑定姿势，下次离开参考键前与绑定姿势比对，变了才重录并重建绑定，参考键下对骨骼的编辑自动保留。绑定预先展开成一个稀疏线性算子（每个邻域一组仿射核），落位一次分段求和（邻域顶点连续存放，reduceat）求出全部邻域的仿射位移，编辑骨骼整批 foreach 读写；剩下的开销是 Blender 进出编辑模式本身（静止姿势在 RNA 上只读，只能经编辑模式写）。写入时进出编辑模式会重入更新回调把骨架再排进待办，计时器循环到待办清空为止，否则这次排进的骨架永远留在待办里、之后的形态键变化全被跳过。"""
 
 import bpy
 import numpy as np
@@ -40,9 +40,9 @@ def signature(meshes):
 
 
 def coordinates(block):
-    values = np.empty(len(block.data) * 3, dtype=np.float64)
+    values = np.empty(len(block.data) * 3, dtype=np.float32)
     block.data.foreach_get("co", values)
-    return values.reshape(-1, 3)
+    return values.reshape(-1, 3).astype(np.float64)
 
 
 def group_weights(mesh):
@@ -121,11 +121,29 @@ def affine_frame(names, groups, positions):
     unique, inverse = np.unique(indices, return_inverse=True)
     summed = np.bincount(inverse, weights=values)
     normalized = summed / summed.sum()
-    local = positions[unique]
-    center = normalized @ local
-    offsets = local - center
-    covariance = offsets.T @ (offsets * normalized[:, None])
-    return unique, normalized, offsets, center, np.linalg.pinv(covariance)
+    center = normalized @ positions[unique]
+    offsets = positions[unique] - center
+    projected = offsets @ np.linalg.pinv(offsets.T @ (offsets * normalized[:, None]))
+    kernel = np.concatenate([normalized[:, None], projected * normalized[:, None]], axis=1)
+    return unique, kernel, center
+
+
+def stored_rest(settings):
+    count = len(settings.bones)
+    heads = np.empty(count * 3, dtype=np.float32)
+    tails = np.empty(count * 3, dtype=np.float32)
+    settings.bones.foreach_get("head", heads)
+    settings.bones.foreach_get("tail", tails)
+    return heads.reshape(-1, 3), tails.reshape(-1, 3)
+
+
+def current_rest(rig):
+    bones = rig.data.bones
+    heads = np.empty(len(bones) * 3, dtype=np.float32)
+    tails = np.empty(len(bones) * 3, dtype=np.float32)
+    bones.foreach_get("head_local", heads)
+    bones.foreach_get("tail_local", tails)
+    return [bone.name for bone in bones], heads.reshape(-1, 3), tails.reshape(-1, 3)
 
 
 def build_binding(rig, meshes):
@@ -142,19 +160,44 @@ def build_binding(rig, meshes):
     merged = {name: (np.concatenate([part[0] for part in parts]), np.concatenate([part[1] for part in parts])) for name, parts in groups.items()}
     bones = rig.data.bones
     weighted = {bone.name for bone in bones if bone.use_deform and bone.name in merged}
-    frames = {}
-    binding = {}
-    for entry in settings_of(rig).bones:
-        bone = bones.get(entry.name)
+    settings = settings_of(rig)
+    names = [entry.name for entry in settings.bones]
+    frame_ids = {}
+    frame_of = np.full(len(names), -1, dtype=np.int64)
+    vertex_parts = []
+    kernel_parts = []
+    starts = []
+    centers = []
+    filled = 0
+    for position, name in enumerate(names):
+        bone = bones.get(name)
         if bone is None:
             continue
-        names = tuple(neighbourhood(bone, weighted))
-        if not names:
+        group_names = tuple(neighbourhood(bone, weighted))
+        if not group_names:
             continue
-        if names not in frames:
-            frames[names] = affine_frame(names, merged, positions)
-        binding[entry.name] = frames[names]
-    return binding
+        if group_names not in frame_ids:
+            unique, kernel, center = affine_frame(group_names, merged, positions)
+            frame_ids[group_names] = len(centers)
+            vertex_parts.append(unique)
+            kernel_parts.append(kernel)
+            starts.append(filled)
+            filled += len(unique)
+            centers.append(center)
+        frame_of[position] = frame_ids[group_names]
+    heads, tails = stored_rest(settings)
+    empty = not centers
+    return {
+        "names": names,
+        "index": {name: position for position, name in enumerate(names)},
+        "heads": heads.astype(np.float64),
+        "tails": tails.astype(np.float64),
+        "frame_of": frame_of,
+        "centers": np.zeros((0, 3)) if empty else np.array(centers),
+        "vertex": np.zeros(0, dtype=np.int64) if empty else np.concatenate(vertex_parts),
+        "kernel": np.zeros((0, 4)) if empty else np.concatenate(kernel_parts),
+        "starts": np.array(starts, dtype=np.int64),
+    }
 
 
 def binding_of(rig, meshes):
@@ -169,31 +212,35 @@ def binding_of(rig, meshes):
 
 def targets(rig, meshes):
     binding = binding_of(rig, meshes)
-    displacements = np.concatenate([displacement(rig, mesh) for mesh in meshes]) if meshes else np.zeros((0, 3))
-    result = {}
-    for entry in settings_of(rig).bones:
-        head = np.array(entry.head, dtype=np.float64)
-        tail = np.array(entry.tail, dtype=np.float64)
-        frame = binding.get(entry.name)
-        if frame is not None:
-            indices, normalized, offsets, center, inverse = frame
-            moved = displacements[indices]
-            mean = normalized @ moved
-            gradient = (moved * normalized[:, None]).T @ offsets @ inverse
-            head = head + mean + gradient @ (head - center)
-            tail = tail + mean + gradient @ (tail - center)
-        result[entry.name] = (head, tail)
-    return result
+    heads = binding["heads"].copy()
+    tails = binding["tails"].copy()
+    frame_count = len(binding["centers"])
+    if frame_count == 0:
+        return binding, heads, tails
+    displacements = np.concatenate([displacement(rig, mesh) for mesh in meshes])
+    moved = displacements[binding["vertex"]]
+    product = (moved[:, :, None] * binding["kernel"][:, None, :]).reshape(len(moved), 12)
+    affine = np.add.reduceat(product, binding["starts"], axis=0).reshape(frame_count, 3, 4)
+    bound = binding["frame_of"] >= 0
+    frames = binding["frame_of"][bound]
+    for points in (heads, tails):
+        local = points[bound] - binding["centers"][frames]
+        points[bound] += affine[frames, :, 0] + np.einsum("bij,bj->bi", affine[frames, :, 1:], local)
+    return binding, heads, tails
 
 
 def capture(rig):
     settings = settings_of(rig)
+    names, heads, tails = current_rest(rig)
+    if [entry.name for entry in settings.bones] == names:
+        stored_heads, stored_tails = stored_rest(settings)
+        if np.array_equal(stored_heads, heads) and np.array_equal(stored_tails, tails):
+            return
     settings.bones.clear()
-    for bone in rig.data.bones:
-        entry = settings.bones.add()
-        entry.name = bone.name
-        entry.head = bone.head_local
-        entry.tail = bone.tail_local
+    for name in names:
+        settings.bones.add().name = name
+    settings.bones.foreach_set("head", heads.ravel())
+    settings.bones.foreach_set("tail", tails.ravel())
     settings.serial += 1
 
 
@@ -211,7 +258,7 @@ def can_write(rig):
     return context.mode == 'OBJECT' or (context.mode == 'POSE' and view_layer.objects.active == rig)
 
 
-def write_rest(rig, placement):
+def write_rest(rig, binding, heads, tails):
     view_layer = bpy.context.view_layer
     previous_active = view_layer.objects.active
     previous_selection = [obj for obj in view_layer.objects if obj.select_get()]
@@ -224,15 +271,24 @@ def write_rest(rig, placement):
     rig.data.use_mirror_x = False
     bpy.ops.object.mode_set(mode='EDIT')
     edit_bones = rig.data.edit_bones
-    for name, (head, tail) in placement.items():
-        bone = edit_bones.get(name)
-        if bone is None:
-            continue
-        bone.head = head
-        bone.tail = tail
-    for bone in edit_bones:
+    count = len(edit_bones)
+    edit_heads = np.empty(count * 3, dtype=np.float32)
+    edit_tails = np.empty(count * 3, dtype=np.float32)
+    edit_bones.foreach_get("head", edit_heads)
+    edit_bones.foreach_get("tail", edit_tails)
+    edit_heads = edit_heads.reshape(-1, 3)
+    edit_tails = edit_tails.reshape(-1, 3)
+    index = binding["index"]
+    source = np.array([index.get(bone.name, -1) for bone in edit_bones], dtype=np.int64)
+    known = source >= 0
+    edit_heads[known] = heads[source[known]]
+    edit_tails[known] = tails[source[known]]
+    position_of = {bone.name: position for position, bone in enumerate(edit_bones)}
+    for position, bone in enumerate(edit_bones):
         if bone.use_connect and bone.parent is not None:
-            bone.head = bone.parent.tail
+            edit_heads[position] = edit_tails[position_of[bone.parent.name]]
+    edit_bones.foreach_set("head", edit_heads.ravel())
+    edit_bones.foreach_set("tail", edit_tails.ravel())
     bpy.ops.object.mode_set(mode=previous_mode)
     rig.data.use_mirror_x = mirror
     rig.select_set(False)
@@ -253,7 +309,7 @@ def refresh(rig):
         return False
     if settings.applied_reference:
         capture(rig)
-    write_rest(rig, targets(rig, meshes))
+    write_rest(rig, *targets(rig, meshes))
     settings.applied = current
     settings.applied_reference = current == ""
     return True
@@ -276,7 +332,8 @@ def unbind(rig):
     if settings.applied != "":
         if not can_write(rig):
             return "骨架现在不能进编辑模式（只在物体或姿态模式下解绑）"
-        write_rest(rig, {entry.name: (entry.head, entry.tail) for entry in settings.bones})
+        binding = binding_of(rig, shape_meshes(rig))
+        write_rest(rig, binding, binding["heads"], binding["tails"])
     settings.bound = False
     settings.bones.clear()
     settings.applied = ""
