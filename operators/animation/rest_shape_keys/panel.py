@@ -35,7 +35,7 @@ class SHIYUME_OT_RestShapeKeysBind(bpy.types.Operator):
 
 
 class SHIYUME_OT_RestShapeKeysUnbind(bpy.types.Operator):
-    """解除绑定，静止姿势回到绑定时的参考键姿势"""
+    """解除绑定，静止姿势留在当前形态键混合对应的体型上（拿来给别的角色当骨架），不回到绑定姿势"""
     bl_idname = "shiyume.rest_shape_keys_unbind"
     bl_label = "Unbind"
     bl_options = {'REGISTER', 'UNDO'}
