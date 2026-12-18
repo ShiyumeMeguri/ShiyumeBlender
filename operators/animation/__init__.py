@@ -7,6 +7,7 @@ from . import fix_paths
 from . import clean_bone_collections
 from . import auto_bone_orientation
 from . import bone_shape_keys
+from . import rest_shape_keys
 
 classes = (
     offset_keyframes.SHIYUME_OT_AnimationOffset,
@@ -22,8 +23,10 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
     bone_shape_keys.register()
+    rest_shape_keys.register()
 
 def unregister():
+    rest_shape_keys.unregister()
     bone_shape_keys.unregister()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
