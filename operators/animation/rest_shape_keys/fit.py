@@ -1,4 +1,4 @@
-"""骨骼静止姿势跟随网格形态键：骨架绑定时（全部形态键处于参考键）记下每根骨骼的头尾；之后网格形态键混合一变，每根骨骼按它邻域（自身、父、子骨骼在带形态键网格上的蒙皮顶点）的加权最小二乘仿射位移场搬到新位置，等价于每个形态键各带一份骨骼增量的线性骨骼形态键。混合按 Blender 相对形态键求值（key.cc 的 BKE_key_evaluate_relative）计算；没有蒙皮的骨骼跟最近的有蒙皮祖先走，没有这样的祖先就跟层级上最近的有蒙皮后代走，没有父骨骼的根骨骼不动。写入时临时关掉骨架的 X 镜像编辑，否则写一侧会把另一侧不对称的骨骼镜像覆盖。静止姿势只能在编辑模式里写，而 object.mode_set 只认视图层的活动物体（不认 temp_override），所以落地放在计时器里，临时把骨架设为唯一选中的活动物体，写完还原，仅在物体模式或该骨架的姿态模式下进行；混合回到参考键时的静止姿势就是绑定姿势，下次离开参考键前先重录，参考键下对骨骼的编辑自动保留。"""
+"""骨骼静止姿势跟随网格形态键：骨架绑定时（全部形态键处于参考键）记下每根骨骼的头尾；之后网格形态键混合一变，每根骨骼按它邻域（自身、父、子骨骼在带形态键网格上的蒙皮顶点）的加权最小二乘仿射位移场搬到新位置，等价于每个形态键各带一份骨骼增量的线性骨骼形态键。混合按 Blender 相对形态键求值（key.cc 的 BKE_key_evaluate_relative）计算；没有蒙皮的骨骼跟最近的有蒙皮祖先走，没有这样的祖先就跟层级上最近的有蒙皮后代走，没有父骨骼的根骨骼不动。写入时临时关掉骨架的 X 镜像编辑，否则写一侧会把另一侧不对称的骨骼镜像覆盖。静止姿势只能在编辑模式里写，而 object.mode_set 只认视图层的活动物体（不认 temp_override），所以落地放在计时器里，临时把骨架设为唯一选中的活动物体，写完还原，仅在物体模式或该骨架的姿态模式下进行；混合回到参考键时的静止姿势就是绑定姿势，下次离开参考键前先重录，参考键下对骨骼的编辑自动保留。写入时进出编辑模式会重入更新回调把骨架再排进待办，计时器循环到待办清空为止，否则这次排进的骨架永远留在待办里、之后的形态键变化全被跳过。"""
 
 import bpy
 import numpy as np
@@ -286,10 +286,8 @@ def unbind(rig):
 
 
 def run_pending():
-    names = list(_pending)
-    _pending.clear()
-    for name in names:
-        rig = bpy.data.objects.get(name)
+    while _pending:
+        rig = bpy.data.objects.get(_pending.pop())
         if rig is not None and rig.type == 'ARMATURE':
             refresh(rig)
     return None
@@ -298,7 +296,7 @@ def run_pending():
 @bpy.app.handlers.persistent
 def on_update(scene, _depsgraph=None):
     for obj in scene.objects:
-        if obj.type != 'ARMATURE' or obj.name in _pending:
+        if obj.type != 'ARMATURE':
             continue
         settings = settings_of(obj)
         if not settings.bound or signature(shape_meshes(obj)) == settings.applied:
