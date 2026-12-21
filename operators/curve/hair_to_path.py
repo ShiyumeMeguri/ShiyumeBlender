@@ -435,16 +435,47 @@ def open_ribbon(component, rows, matrix):
     return [path[0] for path in ladder], [path[-1] for path in ladder], ladder
 
 
-def farthest_pair(ring):
-    best = (0, 1)
-    best_distance = -1.0
-    for first in range(len(ring)):
-        for second in range(first + 1, len(ring)):
-            distance = (ring[first].co - ring[second].co).length
-            if distance > best_distance:
-                best_distance = distance
-                best = (first, second)
-    return best
+def tube_major_pair(seed, correspondences, matrix):
+    """Choose one pair of real longitudinal rails, independent of the tip used as seed."""
+    ordered_rows = [seed]
+    for mapping in correspondences:
+        ordered_rows.append([mapping[v] for v in ordered_rows[-1]])
+    # Remove translation before projection to preserve small sections far from the origin.
+    linear = matrix.to_3x3()
+    origin = seed[0].co
+    rings = [[linear @ (v.co - origin) for v in row] for row in ordered_rows]
+    count = len(seed)
+    centres = [sum(row, Vector()) / count for row in rings]
+    tangents = [(centres[min(i + 1, len(rings) - 1)] - centres[max(i - 1, 0)]).normalized()
+                for i in range(len(rings))]
+    # Transport each transverse direction across bends before scoring twist.
+    rotations = [a.rotation_difference(b) if a.length_squared and b.length_squared else None
+                 for a, b in zip(tangents, tangents[1:])]
+    best = None
+    for i in range(count):
+        for j in range(i + 1, count):
+            # An adjacent pair leaves a two-point profile on one side.
+            if count >= 4 and j - i in (1, count - 1):
+                continue
+            vectors = []
+            for ring, tangent in zip(rings, tangents):
+                chord = ring[j] - ring[i]
+                vectors.append(chord - tangent * chord.dot(tangent))
+            spans = [v.length for v in vectors]
+            penalties = []
+            for a, b, rotation in zip(vectors, vectors[1:], rotations):
+                if rotation is None or not a.length_squared or not b.length_squared:
+                    continue
+                cosine = (rotation @ a.normalized()).dot(b.normalized())
+                penalties.append(min(a.length, b.length) * max(0.0, 1.0 - cosine))
+            # Summed spans give the same ranking as their mean. Narrow tips carry
+            # little weight. A consistent rail beats a similarly wide twisting one.
+            score = math.fsum(spans) - 0.5 * math.fsum(penalties)
+            identity = min(tuple(sorted((row[i].index, row[j].index))) for row in ordered_rows)
+            rank = (score, -identity[0], -identity[1])
+            if best is None or rank > best[0]:
+                best = (rank, i, j)
+    return best[1], best[2]
 
 
 def ring_correspondence(row, next_row):
@@ -554,7 +585,7 @@ def closed_ribbons(rows, matrix):
             return []
         correspondences.append(mapping)
     seed = rings[0]
-    left_index, right_index = farthest_pair(seed)
+    left_index, right_index = tube_major_pair(seed, correspondences, matrix)
     place = {vertex: index for index, vertex in enumerate(seed)}
     starts = [cycle_run(seed, place, seed[left_index], seed[right_index]),
              cycle_run(seed, place, seed[right_index], seed[left_index])]
@@ -569,10 +600,63 @@ def closed_ribbons(rows, matrix):
         opening = list(reversed(cap_arcs(head_layers, arc_rows[0])))
         closing = cap_arcs(tail_layers, arc_rows[-1])
         arc_rows = opening + arc_rows + closing
-        ladder = [[matrix @ vertex.co for vertex in arc] for arc in arc_rows]
-        ribbons.append((
-            [path[0] for path in ladder], [path[-1] for path in ladder], ladder))
+        # A closed body can meet an open root. Its rail endpoints remain valid,
+        # but the missing return arc must not be sampled as a straight chord.
+        ladder = []
+        for arc in arc_rows:
+            connected = all(a is b or any(e.other_vert(a) is b for e in a.link_edges)
+                            for a, b in zip(arc, arc[1:]))
+            ladder.append([matrix @ vertex.co for vertex in arc] if connected else [])
+        ribbons.append(([matrix @ arc[0].co for arc in arc_rows],
+                        [matrix @ arc[-1].co for arc in arc_rows], ladder))
+    if any(not a and not b for a, b in zip(ribbons[0][2], ribbons[1][2])):
+        return []
     return ribbons
+
+
+def tube_body_rows(rows, faces, component):
+    """Identify an uninterrupted tube axis when a tapered end changes ring size."""
+    by_size = {}
+    for row in rows:
+        if row[0] is row[-1] and len(row) >= 5:
+            by_size.setdefault(len(row), []).append(row)
+    if not by_size:
+        return None
+    body = max(by_size.values(), key=len)
+    if len(body) < 3 or len(body) * 2 <= len(rows):
+        return None
+    body = order_rows(body, faces)
+    if not body or any(ring_correspondence(a[:-1], b[:-1]) is None
+                       for a, b in zip(body, body[1:])):
+        return None
+    marks = ring_marks(body)
+    if len(marks) != len(body) * (len(body[0]) - 1):
+        return None
+    covered = set(marks)
+    for end in (body[0], body[-1]):
+        layers = cap_layers(marks, end[:-1])
+        if len(layers) >= len(body):
+            return None
+        for layer in layers:
+            if len(layer) >= len(end) or covered.intersection(layer):
+                return None
+            # A cap is a single connected chain or ring of source edges. Never
+            # cross to another lock or invent a link between disconnected tips.
+            vertices = set(layer)
+            links = {v: {e.other_vert(v) for e in v.link_edges} & vertices for v in layer}
+            if any(len(adjacent) > 2 for adjacent in links.values()):
+                return None
+            reached = set()
+            stack = [layer[0]]
+            while stack:
+                v = stack.pop()
+                if v not in reached:
+                    reached.add(v)
+                    stack.extend(links[v] - reached)
+            if reached != vertices:
+                return None
+            covered.update(vertices)
+    return body if covered == set(component) else None
 
 
 def extract_ribbons(component, matrix):
@@ -582,6 +666,11 @@ def extract_ribbons(component, matrix):
     rows = grid_rows(faces)
     if len(rows) < 2:
         return []
+    if any(row[0] is row[-1] for row in rows) and (
+            any(row[0] is not row[-1] for row in rows) or len({len(r) for r in rows}) > 1):
+        body = tube_body_rows(rows, faces, component)
+        if body:
+            return closed_ribbons(body, matrix)
     rows = order_rows(rows, faces)
     if rows is None:
         return []
@@ -1188,14 +1277,21 @@ def resample_profile(points, count, corner_angle):
 
 def strand_profile(strand, frames, corner_angle):
     gathered = {}
+    # A tapered tube can have an open cap. Keep its original endpoints for
+    # the path fit, but only average sections measured on both sides of it.
+    paired_cap = (len(strand.ladders) == 2 and
+                  any(not arc for ladder in strand.ladders for arc in ladder))
     for index in range(len(strand.widths)):
         width = strand.widths[index]
         if width <= 1.0e-9:
             continue
         axis_x, axis_y = frames[index]
         origin = strand.centers[index]
-        for order, ladder in enumerate(strand.ladders):
-            path = matching_section(ladder, strand.left[index], strand.right[index])
+        sections = [matching_section(ladder, strand.left[index], strand.right[index])
+                    for ladder in strand.ladders]
+        if paired_cap and any(not path or len(path) < 3 for path in sections):
+            continue
+        for order, path in enumerate(sections):
             if path is None or len(path) < 2:
                 continue
             gathered.setdefault(order, []).append(
