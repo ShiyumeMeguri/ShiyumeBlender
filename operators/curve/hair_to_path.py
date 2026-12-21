@@ -1290,7 +1290,18 @@ def solid_outline(polylines):
     if len(ranked) > 1:
         back = list(ranked[-1])
     else:
-        back = [(point[0], -point[1]) for point in front]
+        # The fitted profile can be tilted or offset. Reflect about its actual
+        # chord so both open splines share the exact same seam endpoints.
+        x0, y0 = front[0]
+        dx, dy = front[-1][0] - x0, front[-1][1] - y0
+        length_sq = dx * dx + dy * dy
+        if length_sq <= 1.0e-24:
+            return None
+        back = [front[0]]
+        for x, y in front[1:-1]:
+            twice_distance = 2.0 * ((y - y0) * dx - (x - x0) * dy) / length_sq
+            back.append((x + dy * twice_distance, y - dx * twice_distance))
+        back.append(front[-1])
     return [front, list(reversed(back))]
 
 
