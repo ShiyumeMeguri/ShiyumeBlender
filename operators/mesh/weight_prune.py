@@ -28,49 +28,57 @@ class SHIYUME_OT_WeightPrune(bpy.types.Operator):
 
     def _execute_all(self, obj):
         mesh = obj.data
-        bm = bmesh.new()
-        bm.from_mesh(mesh)
+        # Edit-mode data is owned by Blender and already contains unsaved edits.
+        editing = mesh.is_editmode
+        bm = bmesh.from_edit_mesh(mesh) if editing else bmesh.new()
+        try:
+            if not editing:
+                bm.from_mesh(mesh)
 
-        dvert_layer = bm.verts.layers.deform.active
-        if not dvert_layer:
-            self.report({'ERROR'}, "No vertex groups found")
-            bm.free()
-            return {'CANCELLED'}
+            dvert_layer = bm.verts.layers.deform.active
+            if not dvert_layer:
+                self.report({'ERROR'}, "No vertex groups found")
+                return {'CANCELLED'}
 
-        bone_names = set()
-        if self.bone_only and obj.parent and obj.parent.type == 'ARMATURE':
-            bone_names = set(b.name for b in obj.parent.data.bones)
+            bone_names = set()
+            if self.bone_only and obj.parent and obj.parent.type == 'ARMATURE':
+                bone_names = set(b.name for b in obj.parent.data.bones)
 
-        for v in bm.verts:
-            dvert = v[dvert_layer]
+            for v in bm.verts:
+                dvert = v[dvert_layer]
 
-            if self.bone_only and bone_names:
-                effective_items = [(gi, w) for gi, w in dvert.items() if obj.vertex_groups[gi].name in bone_names]
+                if self.bone_only and bone_names:
+                    effective_items = [(gi, w) for gi, w in dvert.items() if obj.vertex_groups[gi].name in bone_names]
+                else:
+                    effective_items = list(dvert.items())
+
+                for gi, w in effective_items:
+                    if w < self.min_weight:
+                        del dvert[gi]
+
+                if self.bone_only and bone_names:
+                    effective_items = [(gi, w) for gi, w in dvert.items() if obj.vertex_groups[gi].name in bone_names]
+                else:
+                    effective_items = list(dvert.items())
+
+                if len(effective_items) > self.max_groups:
+                    effective_items.sort(key=lambda x: x[1], reverse=True)
+                    to_remove = effective_items[self.max_groups:]
+                    for group_idx, _ in to_remove:
+                        del dvert[group_idx]
+
+                total = sum(dvert.values())
+                if total > 0:
+                    for group_idx in dvert.keys():
+                        dvert[group_idx] /= total
+
+            if editing:
+                bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
             else:
-                effective_items = list(dvert.items())
-
-            for gi, w in effective_items:
-                if w < self.min_weight:
-                    del dvert[gi]
-
-            if self.bone_only and bone_names:
-                effective_items = [(gi, w) for gi, w in dvert.items() if obj.vertex_groups[gi].name in bone_names]
-            else:
-                effective_items = list(dvert.items())
-
-            if len(effective_items) > self.max_groups:
-                effective_items.sort(key=lambda x: x[1], reverse=True)
-                to_remove = effective_items[self.max_groups:]
-                for group_idx, _ in to_remove:
-                    del dvert[group_idx]
-
-            total = sum(dvert.values())
-            if total > 0:
-                for group_idx in dvert.keys():
-                    dvert[group_idx] /= total
-
-        bm.to_mesh(mesh)
-        bm.free()
+                bm.to_mesh(mesh)
+        finally:
+            if not editing:
+                bm.free()
 
         self.report({'INFO'}, f"Pruned weights for {obj.name}")
         return {'FINISHED'}
