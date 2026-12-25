@@ -61,7 +61,18 @@ def frames(target, source, positions):
     return across.astype(np.float32), along.astype(np.float32)
 
 
-def build(strips, uv_layer):
+SURFACE_PREFIX = "Shiyume"
+
+
+def _surface_layers(bm):
+    """网格上量好的逐顶点表面量（露出程度、离头顶的高度）：属性名是 Shiyume 加输入名，没有就用描述里的缺省值。"""
+    layers = {}
+    for name in ("occlusion", "crownDistance"):
+        layers[name] = bm.verts.layers.float.get(SURFACE_PREFIX + name[0].upper() + name[1:])
+    return layers
+
+
+def build(strips, uv_layer, bm):
     """strips 里每个面的每个面角一行，列顺序是 ORDER；offset 是 {面下标: 该面第一个角的行号}，loops 是每行对应的网格面角下标（物体模式的 bmesh 才准）。"""
     loops = []
     uvs = []
@@ -70,6 +81,8 @@ def build(strips, uv_layer):
     first = []
     sizes = []
     offset = {}
+    surface = _surface_layers(bm)
+    defaults = procedural.default_geometry()
     for strip in strips:
         constants = {"uvWidth": strip.uv_width, "uvLength": strip.uv_length, "meanWidth": strip.mean_width, "pathLength": strip.path_length,
                      "stripId": float(strip.index), "objectTag": float(strip.tag)}
@@ -82,7 +95,8 @@ def build(strips, uv_layer):
                 uvs.append(tuple(loop[uv_layer].uv))
                 positions.append(strip.positions[vertex])
                 fixed.append({"acrossUv": strip.across_uv[vertex], "acrossArc": strip.across_arc[vertex],
-                              "alongUv": strip.along_uv[vertex], "alongArc": strip.along_arc[vertex], **constants})
+                              "alongUv": strip.along_uv[vertex], "alongArc": strip.along_arc[vertex], **constants,
+                              **{name: defaults[name] if layer is None else vertex[layer] for name, layer in surface.items()}})
                 first.append(offset[face.index])
                 sizes.append(len(members))
     count = len(loops)

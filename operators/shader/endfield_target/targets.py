@@ -26,6 +26,7 @@ Binding = namedtuple("Binding", ("obj", "slot", "material", "uv_name", "render_u
 
 KIND_NORMAL = 'normal'
 KIND_COLOR = 'color'
+KIND_MASK = 'mask'
 NORMAL_SUFFIX = "_Normal"
 COLOR_SUFFIX = "_BaseColor"
 GENERATED_SUFFIX = "_Procedural"
@@ -40,6 +41,7 @@ FLAT_NORMAL = (0.5, 0.5, 1.0, 0.0)
 FLAT_SPLIT_NORMAL = (0.5, 0.5, 0.5, 0.5)
 FLAT_COLOR = (0.5, 0.5, 0.5, 0.0)
 FLAT_BASE_MAP = (0.5, 0.5, 0.5, 1.0)
+FLAT_MASK = (0.0, 0.0, 1.0, 0.0)
 
 
 class TargetError(Exception):
@@ -220,6 +222,8 @@ class ImporterTarget:
         self.label = self.name
         self.normal_slot = names["NormalSlot"]
         self.color_slot = names["ColorSlot"]
+        self.mask_slot = names["MaskSlot"]
+        self.mask_channels = tuple(names["MaskChannels"])
         self.normal_channels = tuple(names["NormalChannels"])
         self.highlight_channels = tuple(names["HighlightChannels"])
         self.directory = bpy.path.abspath(settings.directory)
@@ -230,6 +234,9 @@ class ImporterTarget:
                                settings.resolution, importer.template_image(template, self.normal_slot), FLAT_SPLIT_NORMAL)
         self.color = Anchored(texture_stem(shader, self.base, self.color_slot, variant), settings.directory, COLOR_COLORSPACE,
                               settings.resolution, importer.template_image(template, self.color_slot), FLAT_BASE_MAP) \
+            if settings.color else None
+        self.mask = Anchored(texture_stem(shader, self.base, self.mask_slot, variant), settings.directory, DATA_COLORSPACE,
+                             settings.resolution, importer.template_image(template, self.mask_slot), FLAT_MASK) \
             if settings.color else None
         if not bpy.data.filepath:
             raise TargetError("先保存 .blend：生成的贴图要存到它旁边的相对目录里")
@@ -243,17 +250,19 @@ class ImporterTarget:
         found = [Channel(KIND_NORMAL, self.normal, self.normal_channels, None)]
         if self.color is not None:
             found.append(Channel(KIND_COLOR, self.color, (0, 1, 2), None))
+            found.append(Channel(KIND_MASK, self.mask, self.mask_channels, None))
         return found
 
     def notes(self):
-        return [anchored.note for anchored in (self.normal, self.color) if anchored is not None and anchored.note]
+        return [anchored.note for anchored in (self.normal, self.color, self.mask) if anchored is not None and anchored.note]
 
     def finish(self, bindings):
         """存盘、新建或更新材质、把发片用的槽换成它；返回 (给用户看的话, 预览用的材质, 预览用的图像节点)。"""
-        messages = ["'%s' → %s" % (anchored.name, anchored.save()) for anchored in (self.normal, self.color) if anchored is not None]
+        messages = ["'%s' → %s" % (anchored.name, anchored.save()) for anchored in (self.normal, self.color, self.mask) if anchored is not None]
         images = {self.normal_slot: self.normal.image}
         if self.color is not None:
             images[self.color_slot] = self.color.image
+            images[self.mask_slot] = self.mask.image
         material = bpy.data.materials.get(self.name)
         if material is None:
             material, notes = importer.build(self.stack, self.template, self.name, images, self.directory, self.per_model_slots)

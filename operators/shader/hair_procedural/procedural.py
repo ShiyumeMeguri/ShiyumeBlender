@@ -17,6 +17,9 @@ from ..shader_math import numpy_backend
 SPEC_FILE = "HairProcedural.json"
 GAMUT_FILE = "HairColorGamut.json"
 DENSITY_FILE = "HairDensity.json"
+REFERENCE_FILE = "HairReference.json"
+REFERENCE_CURVES = (("occlusion", "Occlusion"), ("length", "Length"))
+CURVE_STEPS = 21
 GAMUT_TABLES = (("gamutChromaHigh", "ChromaHigh"), ("gamutLightnessLow", "LightnessLow"), ("gamutLightnessHigh", "LightnessHigh"))
 DEGREES_PER_TURN = 360.0
 VECTOR_SIZE = 3
@@ -77,12 +80,49 @@ def _constants(gamut, density):
         "CardLightness": variation["CardLightness"],
         "CardHue": variation["CardHue"],
         "CardChroma": variation["CardChroma"],
-        "StrandLightness": variation["StrandLightness"],
-        "StrandChroma": variation["StrandChroma"],
         "NeutralLightnessLow": neutral["LightnessLow"],
         "NeutralLightnessHigh": neutral["LightnessHigh"],
     })
+    reference = _read(REFERENCE_FILE)
+    highlight = reference["Highlight"]
+    for name, key in (("StrandCell", "CellMillimetres"), ("StrandWeight", "StrandWeights"), ("NormalWeight", "NormalWeights"), ("MaskWeight", "MaskWeights"),
+                      ("StrandAlong", "AlongMillimetres"), ("StrandShort", "ShortShare"), ("StrandLong", "LongShare")):
+        constants.update({"%s%d" % (name, index): value for index, value in enumerate(reference[key])})
+    constants.update({
+        "GrooveAlong": reference["GrooveAlong"],
+        "StrandAlongLong": reference["LongMillimetres"],
+        "StrandDeviation": reference["StrandDeviation"],
+        "ChromaPerLightness": reference["ChromaPerLightness"],
+        "HighlightPitch": highlight["LinePitch"],
+        "HighlightCardJitter": highlight["CardJitter"],
+        "HighlightLineJitter": highlight["LineJitter"],
+    })
     return constants
+
+
+def _curve(positions, values, span):
+    """参考曲线压到 0 到 1（节点后端的色带只存这个范围），程序里再按 span 还原。"""
+    return list(positions), [min(max(value / span + 0.5, 0.0), 1.0) for value in values]
+
+
+def _reference_tables():
+    reference = _read(REFERENCE_FILE)
+    limits = spec()["Constants"]
+    span, hue_span, bound = limits["CurveRange"], limits["HueRange"], limits["StrandBound"]
+    quantile = reference["Quantile"]
+    scores = np.linspace(-bound, bound, CURVE_STEPS)
+    tables = {"strandCurve": _curve((scores + bound) / (2.0 * bound), np.interp(scores, quantile["Z"], quantile["Lightness"]), span)}
+    for name in ("CrownSheen", "CrownLine"):
+        values = reference[name]
+        tables[name[0].lower() + name[1:]] = ([(index + 0.5) / len(values) for index in range(len(values))], values)
+    for name, key in REFERENCE_CURVES:
+        entry = reference[key]
+        count = len(entry["Lightness"])
+        centers = [(index + 0.5) / count for index in range(count)]
+        tables[name + "Lightness"] = _curve(centers, entry["Lightness"], span)
+        tables[name + "Chroma"] = _curve(centers, [value - 1.0 for value in entry["ChromaFactor"]], span)
+        tables[name + "Hue"] = _curve(centers, entry["HueShift"], hue_span)
+    return tables
 
 
 def _tables(gamut):
@@ -111,7 +151,7 @@ def input_names():
 @functools.cache
 def program():
     source = "\n".join(_text(name) for name in spec()["Sources"])
-    return language.compile_source(source, input_names(), spec()["Outputs"], _constants(_read(GAMUT_FILE), _read(DENSITY_FILE)), _tables(_read(GAMUT_FILE)))
+    return language.compile_source(source, input_names(), spec()["Outputs"], _constants(_read(GAMUT_FILE), _read(DENSITY_FILE)), {**_tables(_read(GAMUT_FILE)), **_reference_tables()})
 
 
 def attribute_prefix():

@@ -3,6 +3,8 @@
   "Part": "Hair",
   "ColorSlot": "_BaseMap",
   "NormalSlot": "_SplitNormalMap",
+  "MaskSlot": "_MetallicGlossMap",
+  "MaskChannels": [1, 2, 3],
   "NormalChannels": [0, 1],
   "HighlightChannels": [2, 3],
   "SlotSwitches": {

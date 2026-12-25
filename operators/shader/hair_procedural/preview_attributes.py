@@ -27,7 +27,7 @@ def write(obj, scene, uv_layer_name):
         if uv_layer is None:
             raise ValueError("物体 '%s' 没有 UV 层 '%s'" % (obj.name, uv_layer_name))
         found, approximated = strips.collect(obj, bm, uv_layer, scene)
-        table = attributes.build(found, uv_layer)
+        table = attributes.build(found, uv_layer, bm)
     finally:
         bm.free()
     defaults = procedural.default_geometry()

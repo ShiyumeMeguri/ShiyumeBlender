@@ -25,6 +25,8 @@ Written = namedtuple("Written", ("batch", "texels", "mean_color"))
 
 NORMAL_OUTPUTS = ("normalRed", "normalGreen", "normalBlue")
 COLOR_OUTPUTS = ("colorRed", "colorGreen", "colorBlue")
+MASK_OUTPUTS = ("maskSpecular", "maskOcclusion", "maskSheen")
+OUTPUTS_OF = {targets.KIND_NORMAL: NORMAL_OUTPUTS, targets.KIND_COLOR: COLOR_OUTPUTS, targets.KIND_MASK: MASK_OUTPUTS}
 BYTE_LEVELS = 255.0
 
 
@@ -51,7 +53,7 @@ def collect(objects, scene, uv_layer_name, settings, problems):
                 continue
             found, estimated = strips.collect(obj, bm, uv_layer, scene)
             approximated.extend(estimated)
-            table = attributes.build(found, uv_layer)
+            table = attributes.build(found, uv_layer, bm)
             included = np.zeros(len(bm.faces), dtype=bool)
             for index, slot in enumerate(obj.material_slots):
                 layer = slot.material
@@ -96,9 +98,8 @@ def write(batch, margin, generations, settings, problems):
     texels = 0
     mean_color = None
     for channel in target.channels():
-        is_normal = channel.kind == targets.KIND_NORMAL
         width, height = channel.anchored.size
-        outputs = (NORMAL_OUTPUTS if is_normal else COLOR_OUTPUTS)[:len(channel.destination)]
+        outputs = OUTPUTS_OF[channel.kind][:len(channel.destination)]
         covered = np.zeros((height, width), dtype=bool)
         values = np.zeros((height, width, len(outputs)), dtype=np.float32)
         conflicts = 0
@@ -116,6 +117,6 @@ def write(batch, margin, generations, settings, problems):
         blocked = occupancy.protected(target.key, width, height, generations, settings)
         channel.anchored.paint(values, covered, channel.destination, channel.alpha, margin, blocked)
         texels += int(covered.sum())
-        if not is_normal:
+        if channel.kind == targets.KIND_COLOR:
             mean_color = values[covered].mean(axis=0)
     return Written(batch, texels, mean_color)

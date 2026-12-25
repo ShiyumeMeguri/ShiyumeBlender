@@ -13,12 +13,6 @@ def gradientAcross(x, y, octaveKey):
 def gradientAlong(x, y, octaveKey):
     return quinticSlope(fract(y)) * ((lattice(floor(x), floor(y) + 1.0, octaveKey) - lattice(floor(x), floor(y), octaveKey)) * (1.0 - quintic(fract(x))) + (lattice(floor(x) + 1.0, floor(y) + 1.0, octaveKey) - lattice(floor(x) + 1.0, floor(y), octaveKey)) * quintic(fract(x)))
 
-def heightAcross(coordinateAcross, coordinateAlong, stripKey):
-    return gradientAcross(coordinateAcross * 0.5, coordinateAlong * 0.8, wn2(stripKey, 1000.0)) * (0.6 * 0.5) + gradientAcross(coordinateAcross * 1.0, coordinateAlong * 1.0, wn2(stripKey, 1001.0)) * (1.0 * 1.0) + gradientAcross(coordinateAcross * 2.1, coordinateAlong * 1.2, wn2(stripKey, 1002.0)) * (0.5 * 2.1)
-
-def heightAlong(coordinateAcross, coordinateAlong, stripKey):
-    return gradientAlong(coordinateAcross * 0.5, coordinateAlong * 0.8, wn2(stripKey, 1000.0)) * (0.6 * 0.8) + gradientAlong(coordinateAcross * 1.0, coordinateAlong * 1.0, wn2(stripKey, 1001.0)) * (1.0 * 1.0) + gradientAlong(coordinateAcross * 2.1, coordinateAlong * 1.2, wn2(stripKey, 1002.0)) * (0.5 * 1.2)
-
 def gaussian(uniform):
     return sqrt(-2.0 * ln(max(uniform, 0.000000000001))) * cos(6.283185307179586 * wn2(uniform, 0.37))
 
@@ -35,3 +29,6 @@ def smoothNoise(x, y, z, fieldKey):
     lowPlane = mix(mix(cornerNoise(cellX, cellY, cellZ, fieldKey), cornerNoise(cellX + 1.0, cellY, cellZ, fieldKey), weightX), mix(cornerNoise(cellX, cellY + 1.0, cellZ, fieldKey), cornerNoise(cellX + 1.0, cellY + 1.0, cellZ, fieldKey), weightX), weightY)
     highPlane = mix(mix(cornerNoise(cellX, cellY, cellZ + 1.0, fieldKey), cornerNoise(cellX + 1.0, cellY, cellZ + 1.0, fieldKey), weightX), mix(cornerNoise(cellX, cellY + 1.0, cellZ + 1.0, fieldKey), cornerNoise(cellX + 1.0, cellY + 1.0, cellZ + 1.0, fieldKey), weightX), weightY)
     return mix(lowPlane, highPlane, weightZ)
+def strandOctave(x, y, octaveKey):
+    return mix(mix(cornerNoise(floor(x), floor(y), 0.0, octaveKey), cornerNoise(floor(x) + 1.0, floor(y), 0.0, octaveKey), quintic(fract(x))), mix(cornerNoise(floor(x), floor(y) + 1.0, 0.0, octaveKey), cornerNoise(floor(x) + 1.0, floor(y) + 1.0, 0.0, octaveKey), quintic(fract(x))), quintic(fract(y)))
+
