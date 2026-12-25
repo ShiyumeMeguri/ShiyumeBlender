@@ -24,7 +24,7 @@ class SHIYUME_OT_RestShapeKeysBake(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         rig = current_rig(context)
-        return rig is not None and fit.is_editable(rig)
+        return rig is not None and fit.can_prepare_rest(rig)
 
     def execute(self, context):
         problem = fit.bake(current_rig(context))
@@ -90,8 +90,10 @@ class SHIYUME_PT_RestShapeKeys(bpy.types.Panel):
         layout = self.layout
         rig = current_rig(context)
         layout.operator("shiyume.rest_shape_keys_bake", icon='ARMATURE_DATA')
-        if not fit.is_editable(rig):
-            layout.label(text="链接或库覆盖的骨架不能改静止姿势", icon='LIBRARY_DATA_DIRECT')
+        if not fit.can_prepare_rest(rig):
+            layout.label(text="骨架物体或来源不可用", icon='LIBRARY_DATA_DIRECT')
+        elif fit.needs_private_rest(rig):
+            layout.label(text="Bake 会复制独立骨架，不推送共享源", icon='INFO')
         meshes = fit.shape_meshes(rig)
         if not meshes:
             layout.label(text="没有被这副骨架变形且带相对形态键的网格", icon='INFO')

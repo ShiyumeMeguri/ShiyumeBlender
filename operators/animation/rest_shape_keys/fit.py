@@ -145,11 +145,63 @@ def placement(rig, meshes):
 
 
 def is_editable(rig):
-    return rig.data.library is None and rig.override_library is None and rig.library is None
+    return (rig is not None and rig.library is None and rig.override_library is None
+            and rig.data.library is None and rig.data.override_library is None)
+
+
+def can_prepare_rest(rig):
+    # The object must be local. Its rest Armature may be linked/RuriLinkSync
+    # override, but Bake creates a private copy instead of changing the source.
+    if rig is None or rig.type != 'ARMATURE' or rig.library is not None or rig.override_library is not None:
+        return False
+    data = rig.data
+    override = data.override_library
+    ref = override.reference if override else data
+    return bool(ref is not None and not ref.is_missing and not data.is_missing and len(data.bones))
+
+
+def has_sync_binding(rig):
+    return ('shiyume_bound_source' in rig.keys() or 'shiyume_bound_name' in rig.keys()
+            or 'shiyume_source_file' in rig.data.keys() or 'shiyume_source_name' in rig.data.keys())
+
+
+def needs_private_rest(rig):
+    return not is_editable(rig) or has_sync_binding(rig) or rig.data.users > 1
+
+
+def private_rest(rig):
+    if not needs_private_rest(rig):
+        return False
+    # Blender copies an override's override state too. Localize the COPY,
+    # not the original; changing mode on the plain copy otherwise fails.
+    original = rig.data
+    local = original.copy()
+    if local.library is not None or local.override_library is not None:
+        local = local.make_local()
+    if local.library is not None or local.override_library is not None or len(local.bones) != len(original.bones):
+        raise RuntimeError("无法复制出独立本地骨架，原骨架未改动")
+    # Character-specific rest fitting must never become a pending shared-data
+    # push. Keep body/cloth links untouched and forget only this rig's identity.
+    for key in ('shiyume_source_file', 'shiyume_source_name'):
+        if key in local.keys():
+            del local[key]
+    mode = rig.mode
+    if mode == 'POSE':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    try:
+        rig.data = local
+        local.name = rig.name
+        for key in ('shiyume_bound_source', 'shiyume_bound_name'):
+            if key in rig.keys():
+                del rig[key]
+    finally:
+        if mode == 'POSE' and rig.mode != mode:
+            bpy.ops.object.mode_set(mode=mode)
+    return True
 
 
 def can_write(rig):
-    if not is_editable(rig) or rig.mode not in {'OBJECT', 'POSE'}:
+    if not can_prepare_rest(rig) or rig.mode not in {'OBJECT', 'POSE'}:
         return False
     context = bpy.context
     view_layer = context.view_layer
@@ -163,29 +215,34 @@ def write_rest(rig, targets):
     previous_active = view_layer.objects.active
     previous_selection = [obj for obj in view_layer.objects if obj.select_get()]
     previous_mode = rig.mode
-    for obj in previous_selection:
-        obj.select_set(False)
-    rig.select_set(True)
-    view_layer.objects.active = rig
     mirror = rig.data.use_mirror_x
-    rig.data.use_mirror_x = False
-    bpy.ops.object.mode_set(mode='EDIT')
-    edit_bones = rig.data.edit_bones
-    for name, (head, tail) in targets.items():
-        bone = edit_bones.get(name)
-        if bone is not None:
-            bone.head = head
-            bone.tail = tail
-    for bone in edit_bones:
-        if bone.use_connect and bone.parent is not None:
-            bone.head = bone.parent.tail
-    bpy.ops.object.mode_set(mode=previous_mode)
-    rig.data.use_mirror_x = mirror
-    rig.select_set(False)
-    for obj in previous_selection:
-        obj.select_set(True)
-    view_layer.objects.active = previous_active
-
+    try:
+        for obj in previous_selection:
+            obj.select_set(False)
+        rig.select_set(True)
+        view_layer.objects.active = rig
+        rig.data.use_mirror_x = False
+        result = bpy.ops.object.mode_set(mode='EDIT')
+        if 'FINISHED' not in result or rig.mode != 'EDIT':
+            raise RuntimeError("骨架无法进入 Edit Mode")
+        edit_bones = rig.data.edit_bones
+        for name, (head, tail) in targets.items():
+            bone = edit_bones.get(name)
+            if bone is not None:
+                bone.head = head
+                bone.tail = tail
+        for bone in edit_bones:
+            if bone.use_connect and bone.parent is not None:
+                bone.head = bone.parent.tail
+    finally:
+        if rig.mode != previous_mode:
+            bpy.ops.object.mode_set(mode=previous_mode)
+        rig.data.use_mirror_x = mirror
+        if previous_mode == 'OBJECT':
+            rig.select_set(False)
+            for obj in previous_selection:
+                obj.select_set(True)
+            view_layer.objects.active = previous_active
 
 def bake(rig):
     if not can_write(rig):
@@ -193,7 +250,13 @@ def bake(rig):
     meshes = shape_meshes(rig)
     if not meshes:
         return "没有被这副骨架变形且带相对形态键的网格"
-    write_rest(rig, placement(rig, meshes))
+    # Compute before copying, so validation errors leave the original intact.
+    try:
+        targets = placement(rig, meshes)
+        private_rest(rig)
+        write_rest(rig, targets)
+    except RuntimeError as error:
+        return str(error)
     baked = settings_of(rig).baked
     baked.clear()
     for mesh in meshes:
